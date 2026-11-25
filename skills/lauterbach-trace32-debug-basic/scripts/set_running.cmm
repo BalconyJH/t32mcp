@@ -23,7 +23,7 @@ LOCAL &script_file &abs_path
 &abs_path=OS.FILE.ABSPATH("&script_file")
 
 ; macros for input line and parsed input vars
-PRIVATE &line &wait &start_time &elapsed
+PRIVATE &line &wait &start_time &elapsed &deadline
 ; read input line
 ENTRY %LINE &line
 
@@ -40,6 +40,14 @@ IF &wait<0.
   PRINT %ERROR "Error: parameter 'wait' must be a positive decimal number of milliseconds, e.g. 1000."
   PRINT %WARNING "[MCP end]"
   ENDDO
+)
+
+; A script request must never block the worker indefinitely. The public
+; contract caps a finite wait at 30 seconds; wait=0 keeps the target running.
+IF &wait>30000.
+(
+  &wait=30000.
+  PRINT %WARNING "Warning: wait was capped at 30000 ms."
 )
 
 IF !SYStem.Up()
@@ -67,16 +75,30 @@ IF &wait==0.
 ELSE
 (
   &start_time=OS.TIMER()
-  WAIT !STATE.RUN() &(wait)ms
-  IF STATE.RUN()
+  &deadline=&start_time+&wait
+  ; Poll in one-second slices so STATE.RUN() is observed throughout the
+  ; wait. The final slice may be shorter than one second.
+  WHILE (STATE.RUN())&&(OS.TIMER()<&deadline)
+  (
+    WAIT 1.s
+  )
+  &elapsed=OS.TIMER()-&start_time
+  IF (STATE.RUN())&&(OS.TIMER()>=&deadline)
   (
     Break
     WAIT !STATE.RUN() 1.s
+    PRINT %WARNING "Status: timeout"
     PRINT "Halted after the timeout of &wait ms."
+    PRINT "Target: " STATE.TARGET()
+    PRINT "PC: " Register(PC)
+  )
+  ELSE IF STATE.RUN()
+  (
+    PRINT %WARNING "Status: running"
   )
   ELSE
   (
-    &elapsed=OS.TIMER()-&start_time
+    PRINT "Status: stopped"
     PRINT "Stopped before the timeout, after " %Decimal &elapsed ". ms."
   )
 )
@@ -84,7 +106,7 @@ ELSE
 IF !STATE.RUN()
 (
   PRINT "State: " STATE.TARGET()
-  PRINT "Stopped at: " PP() " in " sYmbol.FUNCTION(PP())
+  PRINT "Stopped at PC: " Register(PC) " in " sYmbol.FUNCTION(PP())
 )
 
 ; ----- cleanup and error handling boilerplate ----------
