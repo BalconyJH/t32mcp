@@ -23,11 +23,34 @@ pub fn trace32_get_status(
         timeout,
         response_tx: tx,
     }) {
-        Ok(Ok(json)) => call_result(
-            serde_json::to_string_pretty(&json).unwrap_or_default(),
-            None,
-            Some(json),
-        ),
+        Ok(Ok(mut json)) => {
+            json["t32mcp_version"] = serde_json::json!(env!("CARGO_PKG_VERSION"));
+            json["tool_interface"] = serde_json::json!(crate::TOOL_INTERFACE_VERSION);
+            json["script_interface"] =
+                serde_json::json!(crate::execution_policy::SCRIPT_INTERFACE_VERSION);
+            json["mcp_protocol_versions"] = serde_json::json!(crate::MCP_PROTOCOL_VERSIONS);
+            if !ctx.plugins.is_empty() {
+                json["plugins"] = serde_json::Value::Array(
+                    ctx.plugins
+                        .iter()
+                        .map(|plugin| {
+                            let mut status = plugin.status();
+                            // Child stderr belongs to host diagnostics, not the
+                            // MCP result. Keep it out of the tool payload.
+                            if let Some(object) = status.as_object_mut() {
+                                object.remove("stderr_tail");
+                            }
+                            status
+                        })
+                        .collect(),
+                );
+            }
+            call_result(
+                serde_json::to_string_pretty(&json).unwrap_or_default(),
+                None,
+                Some(json),
+            )
+        }
         Ok(Err(msg)) | Err(msg) => error_result(&msg),
     }
 }
@@ -63,6 +86,27 @@ pub fn entry() -> ToolEntry {
                 extra: serde_json::json!({
                     "type": "object",
                     "properties": {
+                        "t32mcp_version": {"type": "string"},
+                        "tool_interface": {"type": "string"},
+                        "script_interface": {"type": "integer", "minimum": 0},
+                        "mcp_protocol_versions": {
+                            "type": "array",
+                            "items": {"type": "string"}
+                        },
+                        "plugins": {
+                            "type": "array",
+                            "description": "Configured MCP child plugins and their lifecycle state",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "repo_id": {"type": "string"},
+                                    "state": {"type": "string", "enum": ["ready", "unavailable"]},
+                                    "reason": {"type": ["string", "null"]},
+                                    "tool_count": {"type": "integer", "minimum": 0}
+                                },
+                                "required": ["repo_id", "state", "tool_count"]
+                            }
+                        },
                         "instances": {
                             "type": "array",
                             "items": {
@@ -84,6 +128,30 @@ pub fn entry() -> ToolEntry {
                                         "type": "object",
                                         "description": "PRACTICE interpreter: state, stack, windows"
                                     },
+                                    "practice_stack_depth": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "description": "Number of active PRACTICE frames"
+                                    },
+                                    "usecore": {
+                                        "type": "integer",
+                                        "description": "Logical USECORE perspective"
+                                    },
+                                    "core_count": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "description": "Visible TRACE32 core count"
+                                    },
+                                    "selected_core": {
+                                        "type": "integer",
+                                        "description": "Currently selected TRACE32 core"
+                                    },
+                                    "instance_id": {
+                                        "type": "string",
+                                        "description": "Identity of the PowerView instance"
+                                    },
+                                    "software_version": {"type": ["string", "null"]},
+                                    "build": {"type": ["string", "null"]},
                                     "cores": {
                                         "type": "array",
                                         "items": {
@@ -148,7 +216,7 @@ pub fn entry() -> ToolEntry {
                             }
                         }
                     },
-                    "required": ["instances"]
+                    "required": ["t32mcp_version", "tool_interface", "script_interface", "instances"]
                 })
                 .as_object()
                 .unwrap()

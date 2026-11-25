@@ -6,7 +6,91 @@
 //! target-control operations are performed here; native calls can still block.
 
 use crate::capabilities::{self, PerSupport};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+
+/// Best-effort context returned by TRACE32's ERROR.* functions.
+///
+/// The primary Remote API error must remain authoritative when one of these
+/// secondary queries fails.  `collection_error` deliberately records that
+/// failure instead of replacing the original error.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Trace32LastError {
+    pub api_error_code: Option<i32>,
+    pub message: Option<String>,
+    pub cmdline: Option<String>,
+    pub position: Option<String>,
+    pub collected_at: Option<String>,
+    pub collection_error: Option<String>,
+}
+
+impl Trace32LastError {
+    pub fn is_empty(&self) -> bool {
+        self.api_error_code.is_none()
+            && self.message.is_none()
+            && self.cmdline.is_none()
+            && self.position.is_none()
+            && self.collection_error.is_none()
+    }
+
+    pub fn summary(&self) -> String {
+        let mut lines = Vec::new();
+        if let Some(message) = &self.message {
+            lines.push(format!("TRACE32 ERROR.MESSAGE(): {message}"));
+        }
+        if let Some(cmdline) = &self.cmdline {
+            lines.push(format!("TRACE32 ERROR.CMDLINE(): {cmdline}"));
+        }
+        if let Some(position) = &self.position {
+            lines.push(format!("TRACE32 ERROR.POSITION(): {position}"));
+        }
+        if let Some(error) = &self.collection_error {
+            lines.push(format!("TRACE32 last-error collection failed: {error}"));
+        }
+        lines.join("\n")
+    }
+}
+
+/// Collect ERROR.* values without letting a secondary query hide the primary
+/// operation error. The callback is intentionally caller-owned so native and
+/// pure Remote API transports can share the same result contract.
+pub fn collect_last_error(
+    api_error_code: Option<i32>,
+    mut evaluate: impl FnMut(&str) -> Result<String, String>,
+) -> Trace32LastError {
+    let mut result = Trace32LastError {
+        api_error_code,
+        collected_at: Some(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_secs().to_string())
+                .unwrap_or_else(|_| "0".to_string()),
+        ),
+        ..Default::default()
+    };
+    let mut failures = Vec::new();
+    for (field, function) in [
+        ("message", "ERROR.MESSAGE()"),
+        ("cmdline", "ERROR.CMDLINE()"),
+        ("position", "ERROR.POSITION()"),
+    ] {
+        match evaluate(function) {
+            Ok(value) if !value.trim().is_empty() => match field {
+                "message" => result.message = Some(value),
+                "cmdline" => result.cmdline = Some(value),
+                "position" => result.position = Some(value),
+                _ => unreachable!(),
+            },
+            Ok(_) => {}
+            Err(error) => failures.push(format!("{function}: {error}")),
+        }
+    }
+    if !failures.is_empty() {
+        result.collection_error = Some(failures.join("; "));
+    }
+    result
+}
 
 const STATUS_FIELDS: [&str; 5] = [
     "state",
@@ -382,6 +466,10 @@ pub fn doctor_with(
     );
     json!({
         "schema_version": 1,
+        "t32mcp_version": env!("CARGO_PKG_VERSION"),
+        "tool_interface": crate::TOOL_INTERFACE_VERSION,
+        "script_interface": crate::execution_policy::SCRIPT_INTERFACE_VERSION,
+        "mcp_protocol_versions": ["2025-11-25", "2026-07-28"],
         "endpoint": {"transport": "tcp", "host": "127.0.0.1", "port": port},
         "outcome": if attempted == 0 {
             "connection_failed"
@@ -423,6 +511,28 @@ mod tests {
             "build": {"ok": true, "value": "123."},
             "cpu": {"ok": true, "value": "TestCpu"},
         })
+    }
+
+    #[test]
+    fn last_error_preserves_primary_code_and_secondary_failures() {
+        let mut calls = Vec::new();
+        let result = collect_last_error(Some(7), |function| {
+            calls.push(function.to_string());
+            match function {
+                "ERROR.MESSAGE()" => Ok("target is not ready".to_string()),
+                "ERROR.CMDLINE()" => Ok("SYStem.Up".to_string()),
+                "ERROR.POSITION()" => Err("Remote API disconnected".to_string()),
+                _ => unreachable!(),
+            }
+        });
+        assert_eq!(result.api_error_code, Some(7));
+        assert_eq!(result.message.as_deref(), Some("target is not ready"));
+        assert_eq!(result.cmdline.as_deref(), Some("SYStem.Up"));
+        assert!(result.collection_error.unwrap().contains("POSITION"));
+        assert_eq!(
+            calls,
+            vec!["ERROR.MESSAGE()", "ERROR.CMDLINE()", "ERROR.POSITION()"]
+        );
     }
 
     #[test]

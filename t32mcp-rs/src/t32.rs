@@ -91,6 +91,10 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
 const HEALTH_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Bound diagnostic text copied into a confirmation result. The original
+/// error may contain large PRACTICE or socket messages.
+const MAX_ATTACH_LAST_ERROR_CHARS: usize = 2048;
+
 /// AREA that is piped and receives the output of the scripts run by t32mcp.
 /// Error, warning and info messages always go to A000, whatever AREA is
 /// selected, so only A000 carries the complete output.
@@ -114,6 +118,7 @@ struct PowerView {
     stream: Option<PipeStream>,
     /// The AREA that `stream` receives, see `AREA.PIPE`.
     piped_area: Option<String>,
+    identity: Option<crate::instance::Trace32InstanceIdentity>,
 }
 
 impl PowerView {
@@ -124,6 +129,7 @@ impl PowerView {
             connection: None,
             stream: None,
             piped_area: None,
+            identity: None,
         }
     }
 
@@ -473,6 +479,153 @@ impl PowerView {
         connection.execute_command(command)?;
 
         Ok(())
+    }
+
+    fn connect_target(
+        &mut self,
+        options: &ConnectTargetOptions,
+        deadline: Instant,
+    ) -> Result<Value, String> {
+        // Most connection setup failures are transport/preconditions. Keep a
+        // T32_Attach failure eligible as the API-attach recovery case; label
+        // every other setup failure so it can never offer a target reset.
+        self.ensure_connected(deadline).map_err(|error| {
+            if error.contains("T32_Attach failed") {
+                error
+            } else {
+                format!("Target connection precondition failed: {error}")
+            }
+        })?;
+        {
+            let connection = self
+                .connection
+                .as_mut()
+                .expect("TRACE32 connection not established");
+            for command in options.commands() {
+                connection.execute_command(&command).map_err(|error| {
+                    format!("connect target command {command:?} failed: {error}")
+                })?;
+            }
+        }
+        let cores = self
+            .query_instance(deadline, DEFAULT_TIMEOUT)
+            .map_err(|error| format!("Target status query failed after connect: {error}"))?;
+        let previous_identity = self.identity.clone();
+        let identity = {
+            let connection = self
+                .connection
+                .as_mut()
+                .expect("TRACE32 connection not established");
+            let software_version = connection
+                .fnc_string(deadline, DEFAULT_TIMEOUT, "VERSION()")
+                .ok();
+            let build = connection
+                .fnc_string(deadline, DEFAULT_TIMEOUT, "BUILD()")
+                .ok();
+            let pid = connection
+                .fnc_u32(deadline, DEFAULT_TIMEOUT, "OS.PID()")
+                .ok();
+            crate::instance::Trace32InstanceIdentity::from_observations(
+                self.port,
+                pid,
+                software_version,
+                build,
+            )
+        };
+        let identity_fields = connect_identity_fields(previous_identity.as_ref(), &identity);
+        self.identity = Some(identity);
+        let selected_core_info = cores
+            .iter()
+            .find(|core| core.get("selected").and_then(Value::as_bool) == Some(true));
+        let target_state = selected_core_info
+            .and_then(|core| core.get("state"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let running = selected_core_info
+            .and_then(|core| core.get("running"))
+            .cloned();
+        let (selected_core, usecore) = {
+            let connection = self
+                .connection
+                .as_mut()
+                .expect("TRACE32 connection not established");
+            let selected_core = connection
+                .fnc_u32(deadline, DEFAULT_TIMEOUT, "CORE()")
+                .unwrap_or(0);
+            let usecore = connection
+                .fnc_u32(deadline, DEFAULT_TIMEOUT, "USECORE()")
+                .unwrap_or(selected_core);
+            (selected_core, usecore)
+        };
+        let pc = self.connection.as_mut().and_then(|connection| {
+            connection
+                .fnc_string(deadline, DEFAULT_TIMEOUT, "Register(PC)")
+                .ok()
+        });
+        let ConnectIdentityFields {
+            instance_id,
+            software_version,
+            build,
+            pid,
+            restart_hint,
+        } = identity_fields;
+        let (practice_stack_depth, practice_state_error) = match self.connection.as_mut() {
+            Some(connection) => match practice_state(connection) {
+                Ok(state) => (
+                    state
+                        .get("practice_stack_depth")
+                        .cloned()
+                        .unwrap_or_else(|| json!(0)),
+                    None,
+                ),
+                Err(error) => (Value::Null, Some(bounded_error_text(&error))),
+            },
+            None => (
+                Value::Null,
+                Some("TRACE32 connection not established".to_string()),
+            ),
+        };
+        let mode = match options.mode {
+            ConnectTargetMode::Attach => "attach",
+            ConnectTargetMode::Reset => "reset",
+        };
+        // A successful connect has no collected error context. `null` is
+        // deliberate; an empty object would look like a collected error.
+        let mut result = json!({
+            "status": "connected",
+            "mode": mode,
+            "port": self.port,
+            "cpu": options.cpu,
+            "debug_port_type": options.debug_port_type,
+            "jtag_clock": options.jtag_clock,
+            "selected_core": selected_core,
+            "usecore": usecore,
+            "target_state": target_state,
+            "pc": pc,
+            "instance_id": instance_id,
+            "software_version": software_version,
+            "build": build,
+            "pid": pid,
+            "last_error": Value::Null,
+            "practice_stack_depth": practice_stack_depth,
+            "cores": cores,
+            "elapsed_ms": 0,
+        });
+        if let Some(running) = running {
+            result["running"] = running;
+        }
+        if let Some(error) = practice_state_error {
+            result["practice_state_error"] = json!(error);
+        }
+        if let Some(message) = restart_hint {
+            result["diagnostic_hints"] = json!([{
+                "code": "POWERVIEW_RESTARTED",
+                "severity": "warning",
+                "message": message,
+                "requires_confirmation": false
+            }]);
+        }
+        Ok(result)
     }
 
     /// Execute a PRACTICE script on this instance. `core` selects the core
@@ -1003,8 +1156,9 @@ fn call_stack(connection: &mut Connection) -> Vec<Value> {
 /// stack and the open windows, which include named dialogs.
 fn practice_state(connection: &mut Connection) -> Result<Value, String> {
     let depth = connection.execute_function("PRACTICE.StackDepth()")?.0;
-    if depth == "0." {
-        return Ok(json!({ "state": "idle" }));
+    let practice_stack_depth = depth.trim_end_matches('.').parse::<u32>().unwrap_or(0);
+    if practice_stack_depth == 0 {
+        return Ok(json!({ "state": "idle", "practice_stack_depth": 0 }));
     }
     let state = if connection.practice_running()? {
         "running"
@@ -1030,6 +1184,7 @@ fn practice_state(connection: &mut Connection) -> Result<Value, String> {
         .collect();
     let mut result = json!({
         "state": state,
+        "practice_stack_depth": practice_stack_depth,
         "stack": call_stack(connection),
         "windows": windows,
     });
@@ -1095,6 +1250,170 @@ pub struct TemporaryScript {
     path: PathBuf,
 }
 
+#[derive(Clone, Debug)]
+pub struct ConnectTargetOptions {
+    pub port: u16,
+    pub cpu: Option<String>,
+    pub debug_port_type: Option<String>,
+    pub jtag_clock: Option<String>,
+    pub mode: ConnectTargetMode,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectTargetMode {
+    Attach,
+    Reset,
+}
+
+impl ConnectTargetOptions {
+    /// Fixed, auditable connection sequence. `reset` is only present in the
+    /// explicit reset mode and is never inferred from an attach failure.
+    pub fn commands(&self) -> Vec<String> {
+        let mut commands = Vec::new();
+        if let Some(cpu) = &self.cpu {
+            commands.push(format!("SYStem.CPU {cpu}"));
+        }
+        if let Some(debug_port_type) = &self.debug_port_type {
+            commands.push(format!("SYStem.CONFIG.DEBUGPORTTYPE {debug_port_type}"));
+        }
+        if let Some(jtag_clock) = &self.jtag_clock {
+            commands.push(format!("SYStem.JTAGCLOCK {jtag_clock}"));
+        }
+        if self.mode == ConnectTargetMode::Reset {
+            commands.push("SYStem.RESet".to_string());
+        }
+        commands.push("SYStem.Up".to_string());
+        commands
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ConnectIdentityFields {
+    instance_id: String,
+    software_version: Option<String>,
+    build: Option<String>,
+    pid: Option<u32>,
+    restart_hint: Option<String>,
+}
+
+fn connect_identity_fields(
+    previous: Option<&crate::instance::Trace32InstanceIdentity>,
+    current: &crate::instance::Trace32InstanceIdentity,
+) -> ConnectIdentityFields {
+    ConnectIdentityFields {
+        instance_id: current.instance_id.clone(),
+        software_version: current.software_version.clone(),
+        build: current.build.clone(),
+        pid: current.pid,
+        restart_hint: previous.and_then(|previous| {
+            crate::instance::Trace32InstanceIdentity::restart_hint(previous, current)
+        }),
+    }
+}
+
+/// Whether an attach failure is plausibly recoverable by an explicit target
+/// reset. Transport, configuration, queue/deadline, and connection
+/// precondition failures are never eligible. Unknown errors stay ineligible.
+pub fn attach_failure_reset_available(error: &str) -> bool {
+    let normalized = error.to_ascii_lowercase();
+    const INELIGIBLE_MARKERS: &[&str] = &[
+        "cannot reach trace32",
+        "cannot connect",
+        "cannot resolve",
+        "connection with trace32 failed",
+        "connection with trace32 could not be established",
+        "connection closed",
+        "transmit failed",
+        "receive failed",
+        "t32_requestchannelnettcp",
+        "t32_config",
+        "t32_init",
+        "no instance with port",
+        "not_started",
+        "not started",
+        "unknown_completion",
+        "unknown completion",
+        "worker queue",
+        "queue is full",
+        "worker thread",
+        "deadline",
+        "timeout",
+        "timed out",
+        "rcl health check",
+        "tcp packet",
+        "tcp preflight",
+        "messages out of sync",
+        "empty response",
+        "invalid function response",
+        "fifo",
+        "named pipe",
+        "area output pipe",
+        "precondition",
+        "status query failed",
+        "invalid configuration",
+        "disabled by --read-only",
+    ];
+    if INELIGIBLE_MARKERS
+        .iter()
+        .any(|marker| normalized.contains(marker))
+    {
+        return false;
+    }
+
+    normalized.contains("t32_attach")
+        || normalized.contains("t32_cmd")
+        || normalized.contains("target-level")
+        || normalized.contains("target attach")
+        || normalized.contains("connect target command")
+        || normalized.contains("system.")
+        || (normalized.contains("command")
+            && (normalized.contains("failed") || normalized.contains("failure")))
+}
+
+/// Keep diagnostic text in a structured tool result bounded.
+fn bounded_error_text(error: &str) -> String {
+    let mut chars = error.chars();
+    let mut text: String = chars.by_ref().take(MAX_ATTACH_LAST_ERROR_CHARS).collect();
+    if chars.next().is_some() {
+        text.push_str("\n[truncated]");
+    }
+    text
+}
+
+/// Preserve the first Remote API error code carried by an error string.
+fn remote_api_error_code(error: &str) -> Option<i32> {
+    const MARKER: &str = "Remote API error ";
+    let rest = error.split(MARKER).nth(1)?;
+    let bytes = rest.as_bytes();
+    let mut end = usize::from(bytes.first() == Some(&b'-'));
+    let digits_start = end;
+    while end < bytes.len() && bytes[end].is_ascii_digit() {
+        end += 1;
+    }
+    if end == digits_start {
+        return None;
+    }
+    rest[..end].parse().ok()
+}
+
+fn attach_failure_confirmation(port: u16, error: &str) -> Value {
+    let mut last_error = json!({ "message": bounded_error_text(error) });
+    if let Some(api_error_code) = remote_api_error_code(error) {
+        last_error["api_error_code"] = json!(api_error_code);
+    }
+    json!({
+        "status": "confirmation_required",
+        "code": "ATTACH_FAILED_RESET_AVAILABLE",
+        "question": "Attach failed. Execute the reset sequence now?",
+        "proposed_action": {
+            "mode": "reset",
+            "requires_acknowledge_side_effects": true,
+        },
+        "port": port,
+        "last_error": last_error,
+    })
+}
+
 impl TemporaryScript {
     pub fn new(path: PathBuf) -> Self {
         Self { path }
@@ -1147,6 +1466,10 @@ pub enum WorkerRequest {
         action: InstanceAction,
         response_tx: mpsc::Sender<Result<serde_json::Value, String>>,
     },
+    ConnectTarget {
+        options: ConnectTargetOptions,
+        response_tx: mpsc::Sender<Result<serde_json::Value, String>>,
+    },
 }
 
 impl WorkerRequest {
@@ -1154,7 +1477,8 @@ impl WorkerRequest {
         match self {
             Self::Native { response_tx, .. }
             | Self::QueryTargetSystem { response_tx, .. }
-            | Self::ManageInstances { response_tx, .. } => {
+            | Self::ManageInstances { response_tx, .. }
+            | Self::ConnectTarget { response_tx, .. } => {
                 let _ = response_tx.send(Err(error));
             }
             Self::ExecuteScript { response_tx, .. } => {
@@ -1272,7 +1596,13 @@ impl Worker {
                 Err(e) => json!({ "port": instance.port, "state": "not reachable", "error": e }),
             })
             .collect();
-        Ok(json!({ "instances": instances }))
+        Ok(json!({
+            "t32mcp_version": env!("CARGO_PKG_VERSION"),
+            "tool_interface": crate::TOOL_INTERFACE_VERSION,
+            "script_interface": crate::execution_policy::SCRIPT_INTERFACE_VERSION,
+            "mcp_protocol_versions": crate::MCP_PROTOCOL_VERSIONS,
+            "instances": instances,
+        }))
     }
 
     /// All instances in order, each with its connection state. Reachable
@@ -1300,11 +1630,58 @@ impl Worker {
             // The PRACTICE state: an agent decides with it whether to wait
             // for, operate or end a script.
             match practice_state(instance.connection.as_mut().unwrap()) {
-                Ok(practice) => entry["practice"] = practice,
+                Ok(practice) => {
+                    entry["practice_stack_depth"] = practice
+                        .get("practice_stack_depth")
+                        .cloned()
+                        .unwrap_or_else(|| json!(0));
+                    entry["practice"] = practice;
+                }
                 Err(e) => errors.push(format!("cannot read the PRACTICE state: {e}")),
             }
             match instance.query_instance(deadline, timeout) {
-                Ok(cores) => entry["cores"] = Value::Array(cores),
+                Ok(cores) => {
+                    entry["cores"] = Value::Array(cores);
+                    let connection = instance.connection.as_mut().unwrap();
+                    let selected_core =
+                        connection.fnc_u32(deadline, timeout, "CORE()").unwrap_or(0);
+                    let core_count = connection
+                        .fnc_u32(deadline, timeout, "CORE.NUMBER()")
+                        .unwrap_or(1);
+                    let usecore = connection
+                        .fnc_u32(deadline, timeout, "USECORE()")
+                        .unwrap_or(selected_core);
+                    entry["selected_core"] = json!(selected_core);
+                    entry["usecore"] = json!(usecore);
+                    entry["core_count"] = json!(core_count.max(1));
+                    let software_version =
+                        connection.fnc_string(deadline, timeout, "VERSION()").ok();
+                    let build = connection.fnc_string(deadline, timeout, "BUILD()").ok();
+                    let pid = connection.fnc_u32(deadline, timeout, "OS.PID()").ok();
+                    let identity = crate::instance::Trace32InstanceIdentity::from_observations(
+                        port,
+                        pid,
+                        software_version.clone(),
+                        build.clone(),
+                    );
+                    if let Some(previous) = &instance.identity
+                        && let Some(hint) = crate::instance::Trace32InstanceIdentity::restart_hint(
+                            previous, &identity,
+                        )
+                    {
+                        entry["diagnostic_hints"] = json!([{
+                            "code": "POWERVIEW_RESTARTED",
+                            "severity": "warning",
+                            "message": hint,
+                            "requires_confirmation": false
+                        }]);
+                    }
+                    instance.identity = Some(identity.clone());
+                    entry["software_version"] = software_version.map_or(Value::Null, Value::String);
+                    entry["build"] = build.map_or(Value::Null, Value::String);
+                    entry["instance_id"] = json!(identity.instance_id);
+                    entry["pid"] = identity.pid.map_or(Value::Null, |value| json!(value));
+                }
                 Err(e) => errors.push(format!("cannot query the cores: {e}")),
             }
             if !errors.is_empty() {
@@ -1422,8 +1799,152 @@ impl Worker {
                 } => {
                     let _ = response_tx.send(self.manage_instances(action, deadline));
                 }
+                WorkerRequest::ConnectTarget {
+                    options,
+                    response_tx,
+                } => {
+                    let result = (|| {
+                        let idx = self
+                            .instances
+                            .iter()
+                            .position(|instance| instance.port == options.port)
+                            .ok_or_else(|| {
+                                format!(
+                                    "No instance with port {} is added. Add it with trace32_manage_instances (action \"add\").",
+                                    options.port
+                                )
+                            })?;
+                        request_budget::remaining(deadline)?;
+                        match self.instances[idx].connect_target(&options, deadline) {
+                            Ok(value) => Ok(value),
+                            Err(error)
+                                if options.mode == ConnectTargetMode::Attach
+                                    && attach_failure_reset_available(&error) =>
+                            {
+                                Ok(attach_failure_confirmation(options.port, &error))
+                            }
+                            Err(error) => Err(error),
+                        }
+                    })();
+                    let _ = response_tx.send(result);
+                }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod attach_failure_policy_tests {
+    use super::*;
+
+    #[test]
+    fn identity_fields_include_restart_hint_and_preserve_null_observations() {
+        let previous = crate::instance::Trace32InstanceIdentity::from_observations(
+            20000,
+            Some(100),
+            Some("R.2026.01".to_string()),
+            Some("build-1".to_string()),
+        );
+        let current = crate::instance::Trace32InstanceIdentity::from_observations(
+            20000,
+            Some(101),
+            Some("R.2026.01".to_string()),
+            Some("build-2".to_string()),
+        );
+        let fields = connect_identity_fields(Some(&previous), &current);
+        assert_eq!(fields.instance_id, "port-20000-pid-101");
+        assert_eq!(fields.software_version.as_deref(), Some("R.2026.01"));
+        assert_eq!(fields.build.as_deref(), Some("build-2"));
+        assert_eq!(fields.pid, Some(101));
+        assert!(
+            fields
+                .restart_hint
+                .as_deref()
+                .is_some_and(|hint| hint.starts_with("PowerView instance restarted;"))
+        );
+
+        let unknown =
+            crate::instance::Trace32InstanceIdentity::from_observations(20000, None, None, None);
+        let fields = connect_identity_fields(None, &unknown);
+        assert_eq!(fields.instance_id, "port-20000-unknown-unknown");
+        assert_eq!(fields.software_version, None);
+        assert_eq!(fields.build, None);
+        assert_eq!(fields.pid, None);
+        assert_eq!(fields.restart_hint, None);
+    }
+
+    #[test]
+    fn transport_configuration_and_precondition_failures_are_not_reset_recoverable() {
+        for error in [
+            "Cannot reach TRACE32 at 127.0.0.1:20000: connection refused",
+            "Connection with TRACE32 failed: T32_RequestChannelNetTcp returned 3",
+            "T32_Config failed (Remote API error 2)",
+            "T32_Init failed (Remote API error -3)",
+            "No instance with port 20000 is added",
+            "Worker queue is full (not_started): no operation was submitted",
+            "Request deadline exceeded (not_started): the queued operation was not started",
+            "query timed out after 60 seconds",
+            "Request deadline exceeded (unknown_completion): processing already started",
+            "Target connection precondition failed: cannot connect to 127.0.0.1:20000",
+            "Target status query failed after connect: T32_ExecuteFunction failed",
+        ] {
+            assert!(
+                !attach_failure_reset_available(error),
+                "unexpected reset offer for: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn target_attach_and_command_failures_are_reset_recoverable() {
+        for error in [
+            "T32_Attach failed (Remote API error 4)",
+            "target-level failure after SYStem.Up",
+            "target attach failed while setting SYStem.Up",
+            "connect target command \"SYStem.Up\" failed: T32_Cmd failed (Remote API error 1)",
+            "generic command failure: T32_Cmd failed (Remote API error 1)",
+            "SYStem.CPU CortexM4F failed: target did not respond",
+        ] {
+            assert!(
+                attach_failure_reset_available(error),
+                "expected reset eligibility for: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn confirmation_has_action_port_and_bounded_structured_error() {
+        let error = format!(
+            "connect target command \"SYStem.Up\" failed: T32_Cmd failed \
+             (Remote API error 7)\n{}",
+            "detail ".repeat(1000)
+        );
+        let confirmation = attach_failure_confirmation(20000, &error);
+        assert_eq!(confirmation["status"], json!("confirmation_required"));
+        assert_eq!(confirmation["code"], json!("ATTACH_FAILED_RESET_AVAILABLE"));
+        assert_eq!(confirmation["proposed_action"]["mode"], json!("reset"));
+        assert_eq!(
+            confirmation["proposed_action"]["requires_acknowledge_side_effects"],
+            json!(true)
+        );
+        assert_eq!(confirmation["port"], json!(20000));
+        assert_eq!(confirmation["last_error"]["api_error_code"], json!(7));
+
+        let message = confirmation["last_error"]["message"]
+            .as_str()
+            .expect("bounded last_error message");
+        assert!(message.ends_with("[truncated]"));
+        assert!(message.chars().count() <= MAX_ATTACH_LAST_ERROR_CHARS + "\n[truncated]".len());
+    }
+
+    #[test]
+    fn confirmation_omits_api_code_when_the_error_has_none() {
+        let confirmation = attach_failure_confirmation(20000, "target attach failed");
+        assert_eq!(
+            confirmation["last_error"]["message"],
+            json!("target attach failed")
+        );
+        assert!(confirmation["last_error"].get("api_error_code").is_none());
     }
 }
 

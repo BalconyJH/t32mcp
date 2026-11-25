@@ -149,11 +149,35 @@ fn doctor(args: Option<&Value>, ctx: &mut Context) -> mcp::CallToolResult {
         let options = options(ctx)?.clone();
         let (port, _) = parse::<EmptyRequest>(args, true)?;
         hardware(ctx, port, move |port, connection| {
-            Ok(diagnostics::doctor(
+            let mut report = diagnostics::doctor(
                 port,
-                connection,
+                connection.as_ref().map(|_| ()).map_err(Clone::clone),
                 options.target_config.per_support,
-            ))
+            );
+            report["last_error"] = match connection {
+                Ok(()) => serde_json::to_value(crate::t32_last_error())
+                    .unwrap_or_else(|error| json!({"collection_error": error.to_string()})),
+                Err(error) => json!({
+                    "status": "not_attempted",
+                    "collection_error": error,
+                }),
+            };
+            Ok(report)
+        })
+    })())
+}
+
+fn trace32_last_error(args: Option<&Value>, ctx: &mut Context) -> mcp::CallToolResult {
+    result((|| {
+        let (port, _) = parse::<EmptyRequest>(args, true)?;
+        hardware(ctx, port, move |_, connection| match connection {
+            Ok(()) => {
+                serde_json::to_value(crate::t32_last_error()?).map_err(|error| error.to_string())
+            }
+            Err(error) => Ok(json!({
+                "api_error_code": null,
+                "collection_error": error,
+            })),
         })
     })())
 }
@@ -445,6 +469,13 @@ pub fn entries() -> Vec<ToolEntry> {
             true,
             true,
         ),
+        entry::<EmptyRequest>(
+            "trace32_last_error",
+            "Read TRACE32 ERROR.MESSAGE(), ERROR.CMDLINE() and ERROR.POSITION() on the selected local instance. This is best-effort diagnostic context; a collection error is preserved and does not replace the primary Remote API error. Does not halt, resume, reset or change the target.",
+            trace32_last_error,
+            true,
+            true,
+        ),
         entry::<peripherals::ReadPerRegistersRequest>(
             "read_per_registers",
             "Read up to 64 exact, case-sensitive PER register/bitfield paths in ONE request across peripheral groups. PER support is chip/session-specific: an advertised tool does not establish support or a usable definition. Returns independent native address/value/optional BITFLD choice-string results and errors, without guessing raw addresses. Uses the current default PER definition only; no file loading, condition initialization or Watch-list edits. acknowledge_side_effects=true is REQUIRED: PER definitions can run dynamic logic including target writes, and MMIO reads can have side effects. Target must ALREADY be halted/stopped; never auto-halts or retries. Sequential, not atomic; soft deadline cannot interrupt native calls.",
@@ -562,18 +593,21 @@ mod tests {
                 request_timeout: Duration::from_secs(60),
                 tools: Vec::new(),
                 worker_tx,
+                transcript: None,
+                log_file: None,
+                plugins: Vec::new(),
             },
             worker_rx,
         )
     }
 
     #[test]
-    fn exposes_exactly_fourteen_unique_bounded_schemas() {
+    fn exposes_exactly_fifteen_unique_bounded_schemas() {
         let tools = entries();
         let names: std::collections::HashSet<_> =
             tools.iter().map(|entry| &entry.tool.name).collect();
-        assert_eq!(tools.len(), 14);
-        assert_eq!(names.len(), 14);
+        assert_eq!(tools.len(), 15);
+        assert_eq!(names.len(), 15);
         for entry in tools {
             let schema = serde_json::to_value(&entry.tool.input_schema).unwrap();
             let offline = matches!(

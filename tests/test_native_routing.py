@@ -52,6 +52,7 @@ def native_requests(tmp_path):
     image.write_bytes(b"\x00")
     return {
         "doctor": {},
+        "trace32_last_error": {},
         "get_debugger_status": {},
         "evaluate_expressions": {"expressions": ["1."]},
         "read_registers": {"names": ["PC"]},

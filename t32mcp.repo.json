@@ -1,0 +1,22 @@
+{
+  "schema": "t32mcp.repo/v1",
+  "repo_id": "t32mcp",
+  "display_name": "t32mcp TRACE32 Host",
+  "kind": "mcp-plugin",
+  "tool_interface": "t32mcp/tools/v1",
+  "plugin": {
+    "protocol": "mcp-stdio",
+    "command": "t32mcp",
+    "args": [],
+    "tool_prefix": "",
+    "startup_timeout_ms": 15000,
+    "call_timeout_ms": 900000,
+    "max_frame_bytes": 1048576,
+    "allow_read_only": false
+  },
+  "capabilities": [
+    "trace32.diagnostics",
+    "trace32.target-connection",
+    "trace32.run-control"
+  ]
+}

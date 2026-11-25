@@ -85,6 +85,13 @@ pub fn entry() -> ToolEntry {
                 extra: serde_json::json!({
                     "type": "object",
                     "properties": {
+                        "t32mcp_version": { "type": "string" },
+                        "tool_interface": { "type": "string" },
+                        "script_interface": { "type": "integer", "minimum": 0 },
+                        "mcp_protocol_versions": {
+                            "type": "array",
+                            "items": { "type": "string" }
+                        },
                         "instances": {
                             "type": "array",
                             "items": {

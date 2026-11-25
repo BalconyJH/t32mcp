@@ -11,6 +11,8 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
+use crate::diagnostics::{self, Trace32LastError};
+
 const RAPI_CMD_ATTACH: u8 = 0x71;
 const RAPI_CMD_EXECUTE_PRACTICE: u8 = 0x72;
 const RAPI_CMD_DEVICE_SPECIFIC: u8 = 0x74;
@@ -332,7 +334,8 @@ impl Connection {
 
     /// `T32_Attach`
     pub fn attach(&mut self, device_specifier: u8) -> Result<(), String> {
-        self.generic_api_call(RAPI_CMD_ATTACH, device_specifier, &[], false, None)?;
+        self.generic_api_call(RAPI_CMD_ATTACH, device_specifier, &[], false, None)
+            .map_err(|error| self.with_last_error("T32_Attach", error))?;
         Ok(())
     }
 
@@ -348,7 +351,8 @@ impl Connection {
             &payload,
             false,
             None,
-        )?;
+        )
+        .map_err(|error| self.with_last_error("T32_Cmd", error))?;
         Ok(())
     }
 
@@ -369,7 +373,7 @@ impl Connection {
     /// `T32_ExecuteFunction`: evaluate a PRACTICE function.
     ///
     /// Returns the result string and the TRACE32 result type.
-    pub fn execute_function(&mut self, function: &str) -> Result<(String, u32), String> {
+    fn execute_function_raw(&mut self, function: &str) -> Result<(String, u32), String> {
         let mut payload = RESPONSE_BUFFER_SIZE.to_le_bytes().to_vec();
         payload.extend_from_slice(function.as_bytes());
         payload.push(0);
@@ -394,6 +398,46 @@ impl Connection {
             .to_string();
 
         Ok((value, result_type))
+    }
+
+    /// Evaluate a function and append best-effort ERROR.* context to a
+    /// transport/API failure. The context query itself is deliberately raw so
+    /// a missing ERROR function cannot recurse or replace the primary error.
+    pub fn execute_function(&mut self, function: &str) -> Result<(String, u32), String> {
+        self.execute_function_raw(function)
+            .map_err(|error| self.with_last_error("T32_ExecuteFunction", error))
+    }
+
+    pub fn read_last_error(&mut self, api_error_code: Option<i32>) -> Trace32LastError {
+        diagnostics::collect_last_error(api_error_code, |function| {
+            self.execute_function_raw(function).map(|(value, _)| value)
+        })
+    }
+
+    fn with_last_error(&mut self, operation: &str, error: String) -> String {
+        // Deadline and transport failures can happen before a request is
+        // written. Issuing three diagnostic requests here would advance the
+        // RCL message sequence and make a reused connection unusable. The
+        // primary error already identifies this boundary; callers may invoke
+        // read_last_error explicitly after reconnecting.
+        if error.contains("deadline")
+            || error.starts_with("transmit failed")
+            || error.starts_with("receive failed")
+            || error == "connection closed by peer"
+        {
+            return format!("{operation} failed: {error}");
+        }
+        let code = error
+            .strip_prefix("TRACE32 error ")
+            .and_then(|value| value.split(':').next())
+            .and_then(|value| value.trim().parse::<i32>().ok());
+        let context = self.read_last_error(code);
+        let summary = context.summary();
+        if summary.is_empty() {
+            format!("{operation} failed: {error}")
+        } else {
+            format!("{operation} failed: {error}\n{summary}")
+        }
     }
 
     /// Evaluate a PRACTICE function that returns a string.

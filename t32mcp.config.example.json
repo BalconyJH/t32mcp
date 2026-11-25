@@ -1,0 +1,29 @@
+{
+  "schema": "t32mcp.host/v1",
+  "host": {
+    "execution_policy": "scripts",
+    "request_timeout_seconds": 60,
+    "read_only": false
+  },
+  "repositories": [
+    {
+      "manifest": "E:/t32perf/t32mcp.repo.json",
+      "enabled": true,
+      "command": "E:/t32perf/target/release/t32perf.exe",
+      "cwd": "E:/t32perf",
+      "args": ["--artifact-root", "E:/t32perf/.t32perf", "mcp"],
+      "tool_prefix": "",
+      "startup_timeout_ms": 15000,
+      "call_timeout_ms": 900000,
+      "max_frame_bytes": 1048576
+    },
+    {
+      "manifest": "E:/third-plugin/t32mcp.repo.json",
+      "enabled": true,
+      "command": "E:/third-plugin/target/release/third-plugin.exe",
+      "cwd": "E:/third-plugin",
+      "args": ["mcp"],
+      "tool_prefix": "third__"
+    }
+  ]
+}

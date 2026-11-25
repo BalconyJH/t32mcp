@@ -39,17 +39,19 @@ NATIVE_TOOLS = {
     "read_debugger_window",
     "wait_for_condition",
     "list_practice_skills",
+    "trace32_last_error",
 }
 OFFLINE_NATIVE_TOOLS = {"list_practice_skills", "diff_snapshots"}
 DEFAULT_TOOLS = {
     "trace32_get_status",
+    "trace32_connect_target",
     "trace32_run_script",
     "trace32_run_command",
     "trace32_manage_instances",
 }
 READ_ONLY_TOOLS = {"trace32_get_status"}
 SCRIPTS_TOOLS = DEFAULT_TOOLS - {"trace32_run_command"}
-STRICT_TOOLS = {"trace32_get_status", "trace32_run_script"}
+STRICT_TOOLS = {"trace32_get_status", "trace32_connect_target", "trace32_run_script"}
 
 
 def approved_powerview_port() -> int:

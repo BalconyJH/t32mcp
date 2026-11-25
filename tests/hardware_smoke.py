@@ -32,6 +32,7 @@ FORBIDDEN_TOOLS = {
     "trace32_run_script",
     "trace32_run_command",
     "trace32_manage_instances",
+    "trace32_connect_target",
     "execute_practice",
     "execute_practice_skill",
     "abort_practice_skill",

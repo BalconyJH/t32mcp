@@ -7,6 +7,7 @@
 //! provides an `entry` function (parameterizable)
 
 pub mod native;
+pub mod trace32_connect_target;
 pub mod trace32_get_status;
 pub mod trace32_manage_instances;
 pub mod trace32_run_command;
@@ -20,13 +21,51 @@ use std::time::{Duration, Instant};
 
 use crate::execution_policy;
 use crate::mcp;
+use crate::plugins::PluginSession;
 use crate::t32;
+use crate::transcript::SharedEventWriter;
 
 pub type ToolHandler = fn(Option<&serde_json::Value>, &mut Context) -> mcp::CallToolResult;
 
 pub struct ToolEntry {
     pub tool: mcp::Tool,
     pub handler: ToolHandler,
+}
+
+/// Construct the single annotation policy used by built-in and native tools.
+/// These are client hints; execution policy and handler checks remain the
+/// actual safety boundary.
+pub fn annotations_for(name: &str) -> mcp::ToolAnnotations {
+    let (read_only, idempotent, destructive) = match name {
+        "trace32_get_status"
+        | "trace32_last_error"
+        | "doctor"
+        | "get_debugger_status"
+        | "read_registers"
+        | "lookup_symbols"
+        | "diff_snapshots"
+        | "list_practice_skills" => (true, true, false),
+        "read_memory" => (false, false, true),
+        "trace32_run_command"
+        | "trace32_run_script"
+        | "trace32_manage_instances"
+        | "trace32_connect_target" => (false, false, true),
+        _ if name.starts_with("read_") => (true, true, false),
+        _ => (false, false, true),
+    };
+    mcp::ToolAnnotations {
+        destructive_hint: Some(destructive),
+        idempotent_hint: Some(idempotent),
+        open_world_hint: Some(false),
+        read_only_hint: Some(read_only),
+        title: None,
+    }
+}
+
+pub fn normalize_annotations(tools: &mut [ToolEntry]) {
+    for entry in tools {
+        entry.tool.annotations = Some(annotations_for(&entry.tool.name));
+    }
 }
 
 pub struct Context {
@@ -42,6 +81,9 @@ pub struct Context {
     pub request_timeout: Duration,
     pub tools: Vec<ToolEntry>,
     pub worker_tx: mpsc::SyncSender<t32::QueuedRequest>,
+    pub transcript: Option<SharedEventWriter>,
+    pub log_file: Option<SharedEventWriter>,
+    pub plugins: Vec<PluginSession>,
 }
 
 pub fn error_result(text: &str) -> mcp::CallToolResult {
@@ -126,6 +168,9 @@ mod tests {
                 request_timeout: Duration::from_secs(60),
                 tools: Vec::new(),
                 worker_tx,
+                transcript: None,
+                log_file: None,
+                plugins: Vec::new(),
             },
             worker_rx,
         )

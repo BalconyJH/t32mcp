@@ -23,4 +23,7 @@ rand = { version = "0.10", features = ["std"] }
 schemars = "1.2"
 sha2 = "0.10"
 tempfile = "3.27.0"
-tokio = { version = "1.53", features = ["macros", "rt", "time", "net", "io-util"] }
+tokio = { version = "1.53", features = ["macros", "rt", "time", "net", "io-util", "signal"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }

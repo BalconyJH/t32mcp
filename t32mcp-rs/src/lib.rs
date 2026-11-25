@@ -21,16 +21,22 @@ pub mod docs;
 pub mod execution_policy;
 pub mod image_verify;
 pub mod inspection;
+pub mod instance;
 #[allow(clippy::large_enum_variant)]
 #[rustfmt::skip]
 pub mod mcp;
 pub mod peripheral_views;
 pub mod peripherals;
+pub mod plugins;
 pub mod request_budget;
 pub mod snapshot;
 pub mod t32;
 pub mod t32api;
 pub mod tools;
+pub mod transcript;
+
+pub const TOOL_INTERFACE_VERSION: &str = "t32mcp/tools/v1";
+pub const MCP_PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2026-07-28"];
 
 #[cfg(any(windows, test))]
 mod windows_paths;
@@ -166,7 +172,7 @@ pub fn t32_connect(port: u16) -> Result<(), String> {
             })?;
         }
         check_api("T32_Init", unsafe { ffi::T32_Init() })?;
-        check_api("T32_Attach", unsafe {
+        check_api_with_context("T32_Attach", unsafe {
             ffi::T32_Attach(ffi::T32_DEV_ICD as i32)
         })
     })();
@@ -191,11 +197,51 @@ pub fn t32_disconnect() {
     });
 }
 
+/// Query TRACE32's diagnostic functions while the caller still owns the
+/// serialized native API lock.  A failing diagnostic query is preserved as a
+/// collection error and never replaces the original API failure.
+fn native_last_error_locked(api_error_code: Option<i32>) -> diagnostics::Trace32LastError {
+    diagnostics::collect_last_error(api_error_code, |function| {
+        let expression = api_string(function, "Expression")?;
+        let mut buffer = vec![0u8; 4096];
+        let mut result_type = 0u32;
+        let code = unsafe {
+            ffi::T32_ExecuteFunction(
+                expression.as_ptr(),
+                buffer.as_mut_ptr() as *mut c_char,
+                buffer.len() as u32,
+                &mut result_type,
+            )
+        };
+        if code != 0 {
+            return Err(format!(
+                "T32_ExecuteFunction failed (Remote API error {code})"
+            ));
+        }
+        decode_buffer(&buffer)
+    })
+}
+
 fn check_api(operation: &str, code: i32) -> Result<(), String> {
     if code == 0 {
         Ok(())
     } else {
         Err(format!("{operation} failed (Remote API error {code})"))
+    }
+}
+
+fn check_api_with_context(operation: &str, code: i32) -> Result<(), String> {
+    if code == 0 {
+        Ok(())
+    } else {
+        let primary = format!("{operation} failed (Remote API error {code})");
+        let context = native_last_error_locked(Some(code));
+        let summary = context.summary();
+        if summary.is_empty() {
+            Err(primary)
+        } else {
+            Err(format!("{primary}\n{summary}"))
+        }
     }
 }
 
@@ -215,7 +261,7 @@ pub fn t32_cmd(cmd: String) -> Result<(), String> {
     let c = api_string(&cmd, "Command")?;
     let _guard = connected_api()?;
     let e = unsafe { ffi::T32_Cmd(c.as_ptr()) };
-    check_api("T32_Cmd", e)
+    check_api_with_context("T32_Cmd", e)
 }
 
 pub fn t32_fnc(fnc: String) -> Result<String, String> {
@@ -243,11 +289,19 @@ pub fn t32_eval(expression: &str) -> Result<Evaluation, String> {
             &mut result_type,
         )
     };
-    check_api("T32_ExecuteFunction", e)?;
+    check_api_with_context("T32_ExecuteFunction", e)?;
     Ok(Evaluation {
         value: decode_buffer(&buffer)?,
         result_type,
     })
+}
+
+/// Read the current TRACE32 ERROR.* context on the already connected native
+/// channel. This is best effort and is safe to call after a failed operation;
+/// individual query failures are retained in `collection_error`.
+pub fn t32_last_error() -> Result<diagnostics::Trace32LastError, String> {
+    let _guard = connected_api()?;
+    Ok(native_last_error_locked(None))
 }
 
 pub fn t32_state() -> Result<i32, String> {
