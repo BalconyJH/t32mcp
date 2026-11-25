@@ -29,6 +29,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   control flow without changing the native request/response contracts.
 
 ### Added
+- Structured `TRACE32 ERROR.*` context and `trace32_last_error`, explicit
+  `trace32_connect_target` attach/reset with reset confirmation only for
+  eligible target/API failures, instance identity and PowerView restart hints,
+  and versioned MCP tool annotations.
+- HTTP/stdio server lifecycle events and bounded, redacted request transcript
+  JSONL for `request_start` and `request_complete`.
+- Best-effort `server_stop` logging for panic, Ctrl+C/SIGINT, SIGTERM and
+  Windows console close/logoff/shutdown events; hard `SIGKILL`
+  /`TerminateProcess` remains untrappable.
+- Fail-closed plugin call timeouts, EOF, malformed frames, duplicate response
+  IDs, oversized frames and unsupported callbacks; status exposes plugin
+  `repo_id`, `state`, `reason` and `tool_count` without child stderr.
+- Plugin stdin is written by a dedicated thread through a bounded queue with
+  enqueue/acknowledgement deadlines, so a child that stops reading cannot
+  block the host indefinitely.
+- Versioned `t32mcp.repo/v1` and `t32mcp.host/v1` manifests with direct-argv
+  MCP stdio child-plugin startup, prefix collision checks and bounded framing.
+- Host composition `execution_policy` and `request_timeout_seconds` now
+  provide defaults when the corresponding CLI flags are omitted; explicit CLI
+  values remain authoritative.
+- `initialize` and `server/discover` expose machine-readable
+  `_meta` version fields and reject mismatched required tool interface,
+  script interface or server version with JSON-RPC `-32602`.
 - Optional `--target-config` declarations for PER support and conservative
   `PER.FILENAME()` metadata detection without register reads, file loading or
   CPU compatibility tables.
@@ -50,6 +73,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hardware-free validation, protocol, packaging and input-boundary tests.
 
 ### Fixed
+- `set_running.cmm` now uses `Register(PC)`, `sYmbol.FUNCTION(PP())`,
+  parenthesized PRACTICE conditions, and one-second polling capped at 30
+  seconds.
 - Script path containment, input validation, stale output readers and unbounded
   response buffers.
 - Native string decoding, reconnect channel cleanup and CLI error reporting.

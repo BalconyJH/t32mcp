@@ -8,6 +8,7 @@ It provides the following tools:
 
 - `trace32_manage_instances`: Manage the PowerView instances this server talks to, e.g. for AMP.
 - `trace32_get_status`: Query the state of the TRACE32 target system.
+- `trace32_connect_target`: Explicitly attach or reset a target with confirmation and worker serialization.
 - `trace32_run_script`: Run a PRACTICE script (`*.cmm`) in PowerView and return its output.
 - `trace32_run_command`: Run PRACTICE commands in PowerView and return their output.
 
@@ -59,7 +60,7 @@ $ cargo build --manifest-path t32mcp-rs/Cargo.toml --release
 
 ```
 $ t32mcp --help
-t32mcp v0.3.1 (script interface 1)
+t32mcp v0.3.1 (tool interface t32mcp/tools/v1, script interface 1)
 General Options:
   --version                Print version number and exit
   -h, --help               Print this help message and exit
@@ -71,7 +72,8 @@ MCP Transport (default: stdio):
   --allow-origin ORIGIN    Allowed remote hosts (use with --http)
 
 PowerView Connection:
-  --execution-policy P     Execution Policy (required):
+  --execution-policy P     Execution Policy (required unless --config
+                           supplies host.execution_policy):
                            unrestricted, scripts, strict
   --port PORT              TRACE32 Remote API TCP port (default: 20000),
                            repeatable for AMP sessions. The agent can also
@@ -80,9 +82,18 @@ PowerView Connection:
                            "strict" execution policy mode).
   --skills DIR             Root location of agent skills (repeatable,
                            required by execution policy "strict")
+  --log-file FILE          Append server events as JSONL
+  --transcript FILE        Append MCP request lifecycle events as JSONL
+  --config FILE            Host composition and MCP child-plugin config
 ```
 
 See [Execution Policies](#execution-policies) for more information.
+
+Operational references: [migration from 0.2.x](docs/migration.md),
+[host configuration](docs/configuration.md),
+[plugin status and lifecycle](docs/plugin-contract.md), and
+[troubleshooting](docs/troubleshooting.md) for target diagnostics and
+transcript/log events.
 
 ### Local Extensions And uv Installation
 
@@ -100,18 +111,18 @@ A matching prebuilt local wheel does not require those build tools.
 See [installation](docs/installation.md) for complete prerequisites and local
 wheel/source archive commands; nothing is published to a package index.
 
-The 14 native tools remain disabled unless `--native-tools` is supplied:
-`doctor`, `get_debugger_status`, `evaluate_expressions`, `read_registers`,
+The 15 native tools remain disabled unless `--native-tools` is supplied:
+`doctor`, `trace32_last_error`, `get_debugger_status`, `evaluate_expressions`, `read_registers`,
 `read_memory`, `lookup_symbols`, `read_debugger_window`, `wait_for_condition`,
 `list_practice_skills`, `read_per_registers`, `read_per_views`,
 `capture_snapshot`, `diff_snapshots`, and `verify_image`.
 
-| Options (in addition to a required execution policy) | Exposed tools |
+| Options (in addition to an execution policy from CLI or host config) | Exposed tools |
 | --- | --- |
 | No local options | Upstream policy-specific tool set (2, 3 or 4 tools) |
-| `--native-tools` | Upstream policy-specific tools plus 14 local tools |
+| `--native-tools` | Upstream policy-specific tools plus 15 local tools |
 | `--read-only` | `trace32_get_status` only |
-| `--native-tools --read-only` | `trace32_get_status` plus 14 local tools |
+| `--native-tools --read-only` | `trace32_get_status` plus 15 local tools |
 
 Native hardware requests accept an optional registered `port`. With multiple
 PowerView instances, specify it explicitly; the native tools do not guess or
