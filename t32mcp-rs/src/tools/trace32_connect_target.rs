@@ -114,7 +114,7 @@ pub fn entry() -> ToolEntry {
         tool: mcp::Tool {
             annotations: None,
             description: Some(
-                "Explicitly attach or reset a TRACE32 target using the serialized worker. Attach never resets automatically; only an eligible target/API attach failure returns confirmation_required with a proposed explicit reset action. Transport, configuration, queue, timeout, and precondition failures return a normal error. Both modes require acknowledge_side_effects=true and are disabled by --read-only.".to_string(),
+                "Explicitly attach or reset a TRACE32 target using the serialized worker. Before connecting, inspect SYStem.CONFIG.Slave(). A second PowerView instance on the same debug port may have Slave ON, and the resulting configuration can appear as a debug port fail. The model should decide whether to execute SYStem.CONFIG.Slave OFF before retrying. Attach never resets automatically; only an eligible target/API attach failure returns confirmation_required with a proposed explicit reset action. Transport, configuration, queue, timeout, and precondition failures return a normal error. Both modes require acknowledge_side_effects=true and are disabled by --read-only.".to_string(),
             ),
             icons: Vec::new(),
             input_schema: mcp::ToolInputSchema {
