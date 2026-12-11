@@ -1364,9 +1364,11 @@ mod tests {
     }
 
     fn python_executable() -> Option<PathBuf> {
-        let mut candidates = vec![("python", Vec::new())];
-        #[cfg(windows)]
-        candidates.insert(0, ("py", vec!["-3"]));
+        let candidates: Vec<(&str, Vec<&str>)> = vec![
+            #[cfg(windows)]
+            ("py", vec!["-3"]),
+            ("python", Vec::new()),
+        ];
         for (command, args) in candidates {
             let output = match Command::new(command)
                 .args(args)
