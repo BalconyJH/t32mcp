@@ -1,24 +1,40 @@
-# Lauterbach TRACE32® MCP Server
+# t32mcp - Unofficial TRACE32 MCP Fork
 
-`t32mcp` is the official MCP server by [Lauterbach](https://lauterbach.com) which gives AI agents access to [TRACE32 PowerView](https://www.lauterbach.com/products/software/trace32-powerview).
-It provides the following tools:
+> [!IMPORTANT]
+> This repository is an **unofficial, independently maintained fork** of
+> [Lauterbach's upstream t32mcp](https://gitlab.com/lauterbach/t32mcp), not an
+> official Lauterbach release or support channel.
+>
+> Development will continue here as a fork, combining selected upstream updates
+> with fork-specific features and fixes. Statements in this README describe this
+> fork only and do not represent Lauterbach.
+
+This fork connects AI agents to
+[TRACE32 PowerView](https://www.lauterbach.com/products/software/trace32-powerview).
+It extends the upstream PRACTICE workflow with explicit target connection,
+optional native inspection, diagnostics, structured logging, and MCP child-plugin
+hosting. Its built-in tools include:
 
 - `trace32_manage_instances`: Manage the PowerView instances this server talks to, e.g. for AMP.
 - `trace32_get_status`: Query the state of the TRACE32 target system.
-- `trace32_connect_target`: Explicitly attach or reset a target with confirmation and worker serialization.
+- `trace32_connect_target`: Explicit target attach/reset, requiring `acknowledge_side_effects=true` and sharing the serialized worker.
 - `trace32_run_script`: Run a PRACTICE script (`*.cmm`) in PowerView and return its output.
 - `trace32_run_command`: Run PRACTICE commands in PowerView and return their output.
 
+Upstream demonstration of the PRACTICE workflow:
+
 [![asciicast](https://asciinema.org/a/RWHb1pGZ6LnEC5wG.svg)](https://asciinema.org/a/RWHb1pGZ6LnEC5wG)
 
-PRACTICE is Lauterbach's proprietary scripting language which can be used to fully control PowerView.
-`t32mcp` lets you reuse your existing scripts or author new ones using the [TRACE32 AI Assistant](https://assistant.ai.lauterbach.com).
-Bundle the scripts into [agent skills](https://agentskills.io/) to [optimize](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices#progressive-disclosure-patterns) your development environment and to control what your agent is allowed to do.
+PRACTICE is the scripting language used by TRACE32 PowerView. This fork can
+execute existing scripts and return their output. Bundle scripts into
+[agent skills](https://agentskills.io/) to keep PRACTICE workflows discoverable
+and reusable.
 
 > [!WARNING]
-> Giving AI agents unrestricted access to PowerView is only advised inside controlled sandboxes.
-> `t32mcp` provides additional facilities that let you specify exactly what the agent is allowed to do.
-> For more details, refer to the section [Execution Policies](#execution-policies).
+> Use unrestricted PowerView access only in controlled, disposable sessions.
+> Review [Execution Policies](#execution-policies) and the documented safety
+> limits before enabling execution tools. These controls are not a sandbox for
+> PRACTICE host commands, native expressions, or PER/MMIO side effects.
 
 ## Requirements
 
@@ -44,7 +60,10 @@ SETUP.API.RCL.Enable /PRotocol TCP /Port 20000. /RemoteHost DENY
 
 ## Getting Started
 
-Download `t32mcp` from the [prebuilt releases](https://gitlab.com/lauterbach/t32mcp/-/releases) or build it from source:
+Build this fork from the checkout, or follow the
+[uv installation guide](docs/installation.md) for local installation and wheels.
+The [upstream release binaries](https://gitlab.com/lauterbach/t32mcp/-/releases)
+are separate builds and do not include the fork-specific features documented here.
 
 Source builds require Rust 1.96 or newer. The repository and crate both pin
 Rust 1.96.0, so rustup selects the same toolchain from either directory.
@@ -53,38 +72,9 @@ Rust 1.96.0, so rustup selects the same toolchain from either directory.
 $ cargo build --manifest-path t32mcp-rs/Cargo.toml --release
 ```
 
-`t32mcp` accepts the following arguments:
-
-```
-$ t32mcp --help
-t32mcp v0.3.1 (tool interface t32mcp/tools/v1, script interface 1)
-General Options:
-  --version                Print version number and exit
-  -h, --help               Print this help message and exit
-
-MCP Transport (default: stdio):
-  --http PORT              Run as Remote MCP, served over HTTP
-  --bind ADDRESS           Address to bind on (default: 127.0.0.1)
-  --token TOKEN            Authentication Token (use with --http)
-  --allow-origin ORIGIN    Allowed remote hosts (use with --http)
-
-PowerView Connection:
-  --execution-policy P     Execution Policy (required unless --config
-                           supplies host.execution_policy):
-                           unrestricted, scripts, strict
-  --port PORT              TRACE32 Remote API TCP port (default: 20000),
-                           repeatable for AMP sessions. The agent can also
-                           add and remove ports dynamically itself using the
-                           trace32_manage_instances tool (disabled in
-                           "strict" execution policy mode).
-  --skills DIR             Root location of agent skills (repeatable,
-                           required by execution policy "strict")
-  --log-file FILE          Append server events as JSONL
-  --transcript FILE        Append MCP request lifecycle events as JSONL
-  --config FILE            Host composition and MCP child-plugin config
-```
-
-See [Execution Policies](#execution-policies) for more information.
+Run `t32mcp --help` for current CLI options. An
+[execution policy](#execution-policies) is required, either from the CLI or
+[host configuration](docs/configuration.md).
 
 Operational references: [migration from 0.2.x](docs/migration.md),
 [host configuration](docs/configuration.md),
@@ -92,91 +82,70 @@ Operational references: [migration from 0.2.x](docs/migration.md),
 [troubleshooting](docs/troubleshooting.md) for target diagnostics and
 transcript/log events.
 
-### Local Extensions And uv Installation
-
-This fork retains local native inspection and packaging on top of upstream
-0.3.1. Upstream release binaries do not include these local extensions.
+### Fork Features And uv Installation
 
 ```powershell
 uv tool install .
 t32mcp --execution-policy scripts --skills "C:\path\to\t32mcp\skills"
 ```
 
-uv installation requires Python 3.14 or newer. Source installation also
-requires the pinned Rust 1.96.0 toolchain, a native linker and libclang.
-A matching prebuilt local wheel does not require those build tools.
-See [installation](docs/installation.md) for complete prerequisites and local
-wheel/source archive commands; nothing is published to a package index.
+uv installation requires Python 3.14 or newer; source builds also need Rust
+1.96.0, a native linker and libclang. See [installation](docs/installation.md)
+for prerequisites and local wheel/source archive commands.
 
-The 15 native tools remain disabled unless `--native-tools` is supplied:
-`doctor`, `trace32_last_error`, `get_debugger_status`, `evaluate_expressions`, `read_registers`,
-`read_memory`, `lookup_symbols`, `read_debugger_window`, `wait_for_condition`,
-`list_practice_skills`, `read_per_registers`, `read_per_views`,
-`capture_snapshot`, `diff_snapshots`, and `verify_image`.
+`--native-tools` enables 15 inspection and evidence tools. Request contracts
+and examples are in [capabilities](docs/local-capabilities.md),
+[PER inspection](docs/peripheral-inspection.md) and
+[evidence workflows](docs/evidence-workflows.md).
 
-| Options (in addition to an execution policy from CLI or host config) | Exposed tools |
+| Options (in addition to an execution policy from CLI or host config) | Built-in tools |
 | --- | --- |
-| No local options | Upstream policy-specific tool set (2, 3 or 4 tools) |
-| `--native-tools` | Upstream policy-specific tools plus 15 local tools |
+| No additional options | `strict`: 3 tools; `scripts`: 4; `unrestricted`: 5 |
+| `--native-tools` | Fork policy-specific tools plus 15 native tools |
 | `--read-only` | `trace32_get_status` only |
-| `--native-tools --read-only` | `trace32_get_status` plus 15 local tools |
+| `--native-tools --read-only` | `trace32_get_status` plus 15 native tools |
 
-Native hardware requests accept an optional registered `port`. With multiple
-PowerView instances, specify it explicitly; the native tools do not guess or
-scan endpoints. They inspect the selected core without changing core selection.
-Native and upstream operations share one worker thread. `--target-config`
-declares session PER capabilities; `--artifacts` selects an absolute directory
-for evidence saved only on explicit request. These options do not enable native
-tools by themselves.
+Counts exclude tools exposed by configured child plugins.
 
-For multi-instance sessions, opt in to `--require-explicit-target` to require a
-request `port` for scripts and commands whenever multiple instances are
-registered. A `core` alone is not an instance selector. Without this flag,
-upstream's automatic instance selection remains compatible; native selection
-rules remain unchanged. See [target selection](docs/local-capabilities.md#target-selection).
+Native hardware requests require a registered `port` when several instances
+exist and do not switch the selected core. `--require-explicit-target` adds
+explicit-port checks for scripts and commands; see
+[target selection](docs/local-capabilities.md#target-selection).
 
-Requests have end-to-end waiting budgets, including the shared worker queue
-and connection setup. Script, command and status tools retain their `timeout`
-argument; `--request-timeout SECONDS` sets the budget for instance management
-and native tools (default `60`). An expired queued request is `not_started`;
-an expired started request has `unknown_completion`, not confirmed
-cancellation. Blocking vendor calls cannot be interrupted and must not be
-automatically retried. See [request deadlines](docs/local-capabilities.md#request-deadlines-and-overload).
+Built-in debugger calls share one worker. Deadlines include queueing and connection
+setup, but cannot interrupt a blocked vendor call or cancel a running script.
+An expired queued request is `not_started`; started work can have
+`unknown_completion`. Do not automatically retry it. See
+[request deadlines](docs/local-capabilities.md#request-deadlines-and-overload).
 
-Migration from the previous local build requires `--execution-policy`.
-The old execute/collect/abort tool API is replaced by `trace32_run_script` and
-the other upstream tools; `--t32chat` is replaced by the explicit
-`--execution-policy unrestricted`. Skills now live in `skills/`, not
-`.claude/skills/skill-trace32/`, and strict scripts require interface-1 headers.
-
-Native inspection is a local opt-in exception, not an upstream-approved pattern
-for adding capabilities. `--read-only` hides script, command and instance
-mutation tools but is not an MMIO or expression sandbox. PER definitions and
-reads can have side effects. No native tool automatically halts, resets or
-flashes a target; bounded polling cannot interrupt a blocked vendor API call.
-See [capabilities and safety limits](docs/local-capabilities.md),
-[PER inspection](docs/peripheral-inspection.md),
-[evidence workflows](docs/evidence-workflows.md) and
-[verification](docs/local-verification.md).
+`--read-only` hides execution and instance mutation, not expression or PER/MMIO
+side effects. Native inspection never automatically halts, resets or flashes a
+target. Consult [capabilities and safety limits](docs/local-capabilities.md)
+before hardware use, and [verification](docs/local-verification.md) for tests.
 
 ### Agent Skills
 
-`t32mcp` comes with two pre-defined skills:
+The checkout includes two upstream-derived skills:
 
-- `lauterbach-trace32-debug-basic`: Basic debugging skills.
-- `lauterbach-trace32-skill-creator`: Authoring guidelines for new skills or scripts. **Recommended**: Use together with [`t32chat`](https://assistant.ai.lauterbach.com).
+- `lauterbach-trace32-debug-basic`: PRACTICE scripts for basic debugging.
+- `lauterbach-trace32-skill-creator`: Authoring guidelines for skills and scripts.
 
-Lauterbach customers with an active maintenance license furthermore have the option to access an exhaustive skill set consisting of knowledge skills (manuals, PRACTICE, Remote API, `t32mcp`), more debugging skills and an index skill `lauterbach-trace32`.
+For information about additional skills and authoring services from Lauterbach,
+refer to the [TRACE32 AI Assistant](https://assistant.ai.lauterbach.com) and its
+own documentation for access, licensing, and installation. Those services and
+skill collections are separate from this fork.
 
-Install them from `t32chat` (login required): ask the agent to install the TRACE32 skills from t32chat (it uses the tool `trace32_install_skills` of the `t32chat` MCP server), or run the install command from the skills page of t32chat (<https://assistant.ai.lauterbach.com/agents/skills>). The commands there contain a short-lived download ticket of your account, no token is needed. The page also links the install scripts, to review them first.
-
-Both replace all `lauterbach-*` skills in the directory (install, update or reset): local changes to them are lost, your own skills with other names stay. The skills must be local files, because the MCP server runs their scripts by absolute path on the PowerView host.
+Review external installers and back up local changes before updating skills:
+installing upstream collections can replace `lauterbach-*` directories. Scripts
+must remain available as local files on the PowerView host so the MCP server can
+execute them.
 
 ### Agent Configuration
 
 Refer to the documentation of your AI agent (e.g. Claude Code, VSCode, ...) on how to register MCP servers and where to put the agent skills.
 
-Note: An execution policy must always be specified. Depending on the selected policy, you might also need to provide further arguments.
+An execution policy must be supplied by CLI or host configuration. Depending on
+the selected policy, further arguments may be required.
 
 #### [Claude Code](https://code.claude.com/docs/en/mcp)
 
@@ -204,6 +173,11 @@ args = [
 
 Since PRACTICE can change the target, e.g. erase flash, and run host commands (`OS.*`), `t32mcp` restricts what the agent may execute with an execution policy, configurable with the `--execution-policy` option, by restricting the provided tools.
 
+The lists below describe this fork's built-in tools. Unlike the upstream tool
+set, they also include `trace32_connect_target` for explicit attach/reset with
+`acknowledge_side_effects=true`. `--read-only` hides that tool. An execution
+policy does not make acknowledged target connection or reset operations read-only.
+
 ### `unrestricted`
 
 This policy provides the most flexibility with the least control.
@@ -211,6 +185,7 @@ Recommended to use only inside controlled sandboxes.
 
 - `trace32_manage_instances`
 - `trace32_get_status`
+- `trace32_connect_target`
 - `trace32_run_script`: accepts absolute `script_path`
 - `trace32_run_command`
 
@@ -222,6 +197,7 @@ Script modifications can be controlled via file system permissions on the agent 
 
 - `trace32_manage_instances`
 - `trace32_get_status`
+- `trace32_connect_target`
 - `trace32_run_script`: accepts absolute `script_path`
 
 ### `strict`
@@ -229,6 +205,7 @@ Script modifications can be controlled via file system permissions on the agent 
 This policy provides the most control:
 
 - `trace32_get_status`
+- `trace32_connect_target`
 - `trace32_run_script`: accepts `skill_name` (the actual skill directory name) and `script_name`, and runs only scripts inside `--skills` directories that declare `"strict": true` in their header.
 
 ## PRACTICE Script Authoring
@@ -283,7 +260,8 @@ Binding a non-loopback address requires `--token` and `--allow-origin`.
 
 When `--token` is specified, or the environment variable `T32MCP_TOKEN` is set (lower precedence), every request is expected to contain an `Authorization: Bearer <token>` header, otherwise the server responds with `401 Unauthorized`.
 
-While the MCP specification defines HTTP-transport authorization on OAuth 2.1, most MCP client support this authorization as well.
+HTTP authentication in this fork uses a configured bearer token, not an OAuth
+authorization flow. The client must be able to send the required header.
 
 #### Claude Code
 
@@ -307,7 +285,14 @@ Allowed origins receive the CORS response headers, and preflight `OPTIONS` reque
 
 ## Questions and feedback
 
-We would love to get your feedback and improvement suggestions. For questions, feedback and help, refer to the [contribution guidelines](./CONTRIBUTING.md).
+Fork-specific feedback and proposed changes belong with
+[BalconyJH/t32mcp](https://github.com/BalconyJH/t32mcp). Pull requests for this
+development line should target this fork rather than the upstream repository.
+
+The included [contribution guide](./CONTRIBUTING.md) retains upstream conventions
+and contribution links as reference material; those links are not this fork's
+support channel. For TRACE32 product support, licensing, or vendor services,
+consult Lauterbach's own documentation and channels.
 
 ## License
 
