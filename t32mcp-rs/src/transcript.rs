@@ -424,18 +424,15 @@ fn redact_text(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     let mut cursor = 0;
     let mut search_from = 0;
-    loop {
-        let Some((marker, index)) = MARKERS
-            .iter()
-            .filter_map(|marker| {
-                lowercase[search_from..]
-                    .find(marker)
-                    .map(|index| (*marker, search_from + index))
-            })
-            .min_by_key(|(_, index)| *index)
-        else {
-            break;
-        };
+    while let Some((marker, index)) = MARKERS
+        .iter()
+        .filter_map(|marker| {
+            lowercase[search_from..]
+                .find(marker)
+                .map(|index| (*marker, search_from + index))
+        })
+        .min_by_key(|(_, index)| *index)
+    {
         if index < cursor {
             search_from = cursor;
             continue;
