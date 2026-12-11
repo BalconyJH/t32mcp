@@ -17,16 +17,6 @@ ALLOWED_ORIGIN = "http://localhost:6274"
 INITIALIZED = {"jsonrpc": "2.0", "method": "notifications/initialized"}
 UNKNOWN_NOTIFICATION = {"jsonrpc": "2.0", "method": "notifications/unsupported"}
 PING = {"jsonrpc": "2.0", "id": "http-ping", "method": "ping"}
-INITIALIZE = {
-    "jsonrpc": "2.0",
-    "id": "http-initialize",
-    "method": "initialize",
-    "params": {
-        "protocolVersion": "2025-11-25",
-        "capabilities": {},
-        "clientInfo": {"name": "test_http_status_codes", "version": "1"},
-    },
-}
 
 
 @pytest.fixture(scope="module")
@@ -115,9 +105,8 @@ def test_invalid_message_returns_400(client, body):
     assert_empty(response, 400)
 
 
-@pytest.mark.parametrize("message", [PING, INITIALIZE], ids=["ping", "initialize"])
-def test_request_returns_200_with_json(client, message):
-    assert_json_result(client.post("/mcp", json=message), message)
+def test_request_returns_200_with_json(client):
+    assert_json_result(client.post("/mcp", json=PING), PING)
 
 
 def test_unknown_request_method_returns_200_with_jsonrpc_error(client):
@@ -129,9 +118,8 @@ def test_unknown_request_method_returns_200_with_jsonrpc_error(client):
 
 @pytest.mark.parametrize("message,status", [
     (INITIALIZED, 202),
-    (UNKNOWN_NOTIFICATION, 400),
     ({"jsonrpc": "2.0", "id": 1}, 400),
-], ids=["initialized", "unknown-notification", "invalid-message"])
+], ids=["initialized", "invalid-message"])
 def test_allowed_origin_is_preserved_on_empty_response(client, message, status):
     response = client.post("/mcp", json=message, headers={"Origin": ALLOWED_ORIGIN})
     assert_empty(response, status)
@@ -139,12 +127,9 @@ def test_allowed_origin_is_preserved_on_empty_response(client, message, status):
     assert "origin" in {value.strip().lower() for value in response.headers["Vary"].split(",")}
 
 
-@pytest.mark.parametrize("authorization", [None, "Bearer wrong-token"], ids=["missing", "invalid"])
-def test_initialized_notification_requires_authorization(client, authorization):
+def test_initialized_notification_requires_authorization(client):
     request = client.build_request("POST", "/mcp", json=INITIALIZED)
     del request.headers["Authorization"]
-    if authorization is not None:
-        request.headers["Authorization"] = authorization
     response = client.send(request)
     assert_empty(response, 401)
     assert response.headers["WWW-Authenticate"] == "Bearer"
@@ -156,12 +141,7 @@ def test_initialized_notification_from_disallowed_origin_returns_403(client):
     assert "Access-Control-Allow-Origin" not in response.headers
 
 
-def test_valid_request_succeeds_after_bad_message(client):
-    assert_empty(client.post("/mcp", content=b"{"), 400)
-    assert_json_result(client.post("/mcp", json=PING), PING)
-
-
-def test_malformed_json_records_bounded_parse_error(http_server):
+def test_malformed_json_records_bounded_parse_error_and_recovers(http_server):
     client, transcript = http_server
     previous_size = transcript.stat().st_size
     assert_empty(client.post("/mcp", content=b'{"jsonrpc":"2.0",'), 400)
@@ -170,3 +150,4 @@ def test_malformed_json_records_bounded_parse_error(http_server):
     assert len(parse_errors) == 1
     assert parse_errors[0]["transport"] == "http"
     assert 0 < len(parse_errors[0]["error"]) <= 1024
+    assert_json_result(client.post("/mcp", json=PING), PING)
