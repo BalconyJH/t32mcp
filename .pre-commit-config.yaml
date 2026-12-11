@@ -1,8 +1,7 @@
 fail_fast: true
 
 repos:
-# First, so fail_fast never skips it. Checks only the staged changes; the
-# secret_detection CI job scans what gets pushed.
+# First, so fail_fast never skips the staged-change secret check.
 - repo: https://github.com/gitleaks/gitleaks
   rev: v8.30.1
   hooks:

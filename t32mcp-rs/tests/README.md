@@ -1,21 +1,20 @@
-# t32mcp Tests
+# Rust integration tests
 
-The tests need to run sequentially in order to be able to use the Remote API exclusively:
+- `plugin_host.rs` launches fake Python plugins and does not need TRACE32.
+- `t32_test.rs` executes PRACTICE scripts in PowerView and needs an explicitly
+  approved, disposable session.
 
-```bash
-$ cargo test -- --test-threads=1
-```
+GitHub CI runs library/binary tests and compiles all integration targets without
+executing `t32_test`. See [local verification](../../docs/local-verification.md)
+for the offline commands.
 
-`cargo nextest run` (as in CI) serializes them by itself, see `.config/nextest.toml`.
+For authorized PowerView checks, use [the local test helper](../../ci/README.md)
+with `T32MCP_HARDWARE=1` and an explicit valid `T32MCP_T32_PORT`. `T32SYS` alone
+does not enable hardware tests. The helper runs live tests serially and cleans
+up only a simulator it started itself.
 
-They need a PowerView on `T32MCP_T32_PORT` (default: 20000). With `T32SYS` set to a TRACE32 installation, `ci/start_sim.sh` starts a headless RISC-V Instruction Set Simulator for them (`tests/sim.t32`); the CI images contain one. `ci/test_rust.sh` (also the pre-commit hook) does all of it: it starts the simulator if needed, runs the tests and stops it again.
-
-Some of the tests are quite specific (e.g. `flood_pipe`) and therefore take a long time to execute.
-Per default, they are ignored but can be executed by passing the `--ignored` flag to `cargo test --`.
-
-When testing `flood_pipe` on Windows, run with release mode to prevent a pipe overflow:
-
-```bash
-cargo test -r flood_pipe -- --test-threads=1 --nocapture --ignored
-```
+Do not run unqualified `cargo test` or `cargo nextest run` against an unapproved
+session: the Rust PowerView tests do not enforce those opt-ins themselves.
+Optional [nextest configuration](../.config/nextest.toml) serializes them; it
+does not authorize target access.
 

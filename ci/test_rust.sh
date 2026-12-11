@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run the Rust tests for the pre-commit hook, like the CI `test` job: the unit
-# tests, and explicitly opted-in PowerView tests in t32mcp-rs/tests/.
+# Run local Rust tests for the pre-commit hook: offline unit tests by default,
+# and explicitly opted-in PowerView tests in t32mcp-rs/tests/.
 # T32SYS alone never opens a debugger socket or starts a simulator.
 set -eu
 

@@ -1,4 +1,4 @@
-# Keep this in sync with t32mcp-rs/rust-toolchain.toml and CI's RUST_IMAGE.
+# Keep this in sync with t32mcp-rs/rust-toolchain.toml and the GitHub workflow.
 # The root pin also applies to builds launched by uv or Maturin.
 # Add cross targets explicitly with `rustup target add <target>` when needed.
 [toolchain]

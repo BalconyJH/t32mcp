@@ -1,4 +1,4 @@
-# cargo-nextest configuration. The CI `test` job runs `--profile ci`.
+# Optional local nextest configuration for serializing PowerView tests.
 
 [test-groups]
 # The tests in tests/t32_test.rs share one PowerView, which runs one script at
@@ -9,11 +9,3 @@ powerview = { max-threads = 1 }
 [[profile.default.overrides]]
 filter = "binary(t32_test)"
 test-group = "powerview"
-
-[profile.ci]
-# Run all tests, so the report lists every failure.
-fail-fast = false
-
-[profile.ci.junit]
-# Relative to target/nextest/ci/.
-path = "junit.xml"

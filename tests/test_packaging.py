@@ -57,10 +57,6 @@ class PackagingTests(unittest.TestCase):
                 self.assertEqual(
                     (directory / ".python-version").read_text().strip(), "3.14"
                 )
-        self.assertIn(
-            "PYTEST_IMAGE: 'ghcr.io/astral-sh/uv:python3.14-bookworm-slim'",
-            (ROOT / ".gitlab-ci.yml").read_text(),
-        )
 
     def test_rust_minimum_version_and_toolchains(self):
         self.assertEqual(self.cargo["package"]["rust-version"], "1.96")

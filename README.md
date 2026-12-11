@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > This repository is an **unofficial, independently maintained fork** of
-> [Lauterbach's upstream t32mcp](https://gitlab.com/lauterbach/t32mcp), not an
+> [Lauterbach's upstream t32mcp](https://github.com/lauterbach-mirror/t32mcp), not an
 > official Lauterbach release or support channel.
 >
 > Development will continue here as a fork, combining selected upstream updates
@@ -58,8 +58,8 @@ SETUP.API.RCL.Enable /PRotocol TCP /Port 20000. /RemoteHost DENY
 
 Build this fork from the checkout, or follow the
 [uv installation guide](docs/installation.md) for local installation and wheels.
-The [upstream release binaries](https://gitlab.com/lauterbach/t32mcp/-/releases)
-are separate builds and do not include the fork-specific features documented here.
+Use builds of this checkout for the fork-specific features documented here;
+upstream binaries are separate builds.
 
 Source builds require Rust 1.96 or newer. The repository and crate both pin
 Rust 1.96.0, so rustup selects the same toolchain from either directory.
@@ -285,10 +285,9 @@ Fork-specific feedback and proposed changes belong with
 [BalconyJH/t32mcp](https://github.com/BalconyJH/t32mcp). Pull requests for this
 development line should target this fork rather than the upstream repository.
 
-The included [contribution guide](./CONTRIBUTING.md) retains upstream conventions
-and contribution links as reference material; those links are not this fork's
-support channel. For TRACE32 product support, licensing, or vendor services,
-consult Lauterbach's own documentation and channels.
+See the [contribution guide](./CONTRIBUTING.md) for this fork's contribution and
+verification expectations. For TRACE32 product support, licensing, or vendor
+services, consult Lauterbach's own documentation and channels.
 
 ## License
 

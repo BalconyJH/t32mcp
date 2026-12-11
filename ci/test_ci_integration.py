@@ -9,10 +9,10 @@ fake simulator first on PATH. A changed socket boundary fails before execution.
 """
 
 import os
-import re
 import shutil
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -22,7 +22,6 @@ except ImportError:
     yaml = None
 
 ROOT = Path(__file__).resolve().parents[1]
-PUBLIC_PYTHON_IMAGE = "ghcr.io/astral-sh/uv:python3.14-bookworm-slim"
 
 
 def bash_executable() -> str | None:
@@ -45,107 +44,24 @@ def bash_executable() -> str | None:
 class ConfigurationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        with (ROOT / ".gitlab-ci.yml").open(encoding="utf-8") as stream:
-            documents = list(yaml.safe_load_all(stream))
-        if len(documents) != 2:
-            raise AssertionError("GitLab CI must retain its inputs and pipeline documents")
-        cls.inputs = documents[0]["spec"]["inputs"]
-        cls.pipeline = documents[1]
         with (ROOT / ".github/workflows/ci.yml").open(encoding="utf-8") as stream:
             cls.github = yaml.safe_load(stream)
         with (ROOT / ".pre-commit-config.yaml").open(encoding="utf-8") as stream:
             cls.hooks = yaml.safe_load(stream)
 
-    def effective_job(self, name):
-        job = self.pipeline[name]
-        if "extends" not in job:
-            return dict(job)
-        parent = self.effective_job(job["extends"])
-        parent.update(job)
-        return parent
-
-    def test_inputs_caches_and_junit_reports_are_preserved(self):
-        self.assertEqual(self.inputs["release_version"]["default"], "")
-        self.assertEqual(self.inputs["release_dry_run"]["default"], False)
-        cache = self.pipeline[".cargo-cache"]
-        self.assertEqual(
-            set(cache["key"]["files"]),
-            {"t32mcp-rs/Cargo.lock", "t32mcp-rs/rust-toolchain.toml"},
+    def test_github_uses_pinned_language_versions(self):
+        with (ROOT / "rust-toolchain.toml").open("rb") as stream:
+            rust_version = tomllib.load(stream)["toolchain"]["channel"]
+        python_version = (ROOT / ".python-version").read_text().strip()
+        job = self.github["jobs"]["native"]
+        self.assertEqual(job["env"]["RUSTUP_TOOLCHAIN"], rust_version)
+        commands = "\n".join(step.get("run", "") for step in job["steps"])
+        self.assertIn(f"rustup toolchain install {rust_version} ", commands)
+        setup_uv = next(
+            step for step in job["steps"]
+            if step.get("uses", "").startswith("astral-sh/setup-uv@")
         )
-        self.assertEqual(cache["policy"], "$CARGO_CACHE_POLICY")
-        for name, report in (
-            ("test", "t32mcp-rs/target/nextest/ci/junit.xml"),
-            ("test:integration", "tests/report.xml"),
-        ):
-            with self.subTest(job=name):
-                artifacts = self.pipeline[name]["artifacts"]
-                self.assertEqual(artifacts["reports"]["junit"], report)
-                self.assertEqual(artifacts["when"], "always")
-
-    def test_python_314_public_default_is_locked_and_offline_by_default(self):
-        variables = self.pipeline["variables"]
-        self.assertEqual(variables["PYTEST_IMAGE"], PUBLIC_PYTHON_IMAGE)
-        self.assertEqual(variables["UV_NO_ENV_FILE"], "1")
-        job = self.effective_job("test:integration")
-        self.assertEqual(job["image"], "$PYTEST_IMAGE")
-        self.assertEqual(job["before_script"], [])
-        for name in ("T32MCP_HARDWARE", "T32MCP_T32_PORT"):
-            self.assertFalse(variables.get(name))
-            self.assertFalse(job.get("variables", {}).get(name))
-        script = "\n".join(job["script"])
-        self.assertIn("uv run --no-env-file --locked pytest", script)
-        self.assertIn("ARG PYTHON_VERSION=3.14\n", (ROOT / "ci/Dockerfile").read_text())
-
-    def test_native_jobs_have_bindgen_dependencies_and_explicit_simulator_opt_in(self):
-        self.assertIn("1.96.0", self.pipeline["variables"]["RUST_TEST_IMAGE"])
-        self.assertIn("1.96.0", self.pipeline["variables"]["RUST_IMAGE"])
-        for name in (
-            "clippy", "test", "check:cross", "build:linux", "build:linux-arm64", "build:windows"
-        ):
-            with self.subTest(job=name):
-                job = self.effective_job(name)
-                setup = "\n".join(job["before_script"])
-                self.assertIn("clang libclang-dev", setup)
-                for command in job["script"]:
-                    if command.startswith("cargo "):
-                        self.assertIn("--locked", command)
-        setup = "\n".join(self.pipeline["build:windows"]["before_script"])
-        self.assertIn("llvm lld", setup)
-        self.assertEqual(
-            self.pipeline["test"]["variables"],
-            {"T32MCP_HARDWARE": "1", "T32MCP_T32_PORT": "20000"},
-        )
-        self.assertIn("ci/start_sim.sh", self.pipeline["test"]["before_script"])
-        dockerfile = (ROOT / "ci/Dockerfile").read_text()
-        self.assertIn("ARG RUST_VERSION=1.96.0", dockerfile)
-        self.assertIn("clang libclang-dev llvm lld", dockerfile)
-
-    def test_release_dependencies_uploads_and_assets_match_supported_native_libraries(self):
-        builds = {name for name in self.pipeline if name.startswith("build:")}
-        self.assertEqual(builds, {"build:linux", "build:linux-arm64", "build:windows"})
-        expected = builds | {"package:skill"}
-        for name in ("release:dry-run", "upload"):
-            self.assertEqual(set(self.pipeline[name]["needs"]), expected)
-        artifacts = {
-            "t32mcp-linux-x86_64", "t32mcp-linux-aarch64", "t32mcp-windows-x86_64.exe", "skills.zip"
-        }
-        links = self.pipeline["release"]["release"]["assets"]["links"]
-        self.assertEqual({link["name"] for link in links}, artifacts)
-        for name in ("release:dry-run", "upload"):
-            script = "\n".join(self.pipeline[name]["script"])
-            for artifact in artifacts:
-                self.assertIn(f"dist/{artifact}", script)
-            self.assertNotIn("macos", script)
-        targets = {"aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc"}
-        cross = "\n".join(self.pipeline["check:cross"]["script"])
-        self.assertEqual(
-            set(re.findall(r"cargo (?:xwin )?check --locked --target (\S+)", cross)),
-            targets,
-        )
-        self.assertIn("cargo xwin check --locked --target x86_64-pc-windows-msvc", cross)
-        self.assertNotIn("apple-darwin", cross)
-        for target in targets | {"x86_64-unknown-linux-gnu"}:
-            self.assertTrue((ROOT / "t32mcp-rs/lib" / target).is_dir(), target)
+        self.assertEqual(setup_uv["with"]["python-version"], python_version)
 
     def test_github_and_hooks_keep_offline_defaults(self):
         environment = self.github["jobs"]["native"]["env"]

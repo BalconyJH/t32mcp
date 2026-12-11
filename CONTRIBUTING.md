@@ -1,34 +1,42 @@
 # Contributing to t32mcp
 
-Thank you for your interest in this project. We welcome contributions via GitLab, both as issues and as merge requests.
+Development and contributions for this independent fork take place on
+[GitHub](https://github.com/BalconyJH/t32mcp). Fork-specific changes should target
+this repository, not the upstream project.
 
 ## Reporting issues
 
-Please use the [GitLab issue tracker](https://gitlab.com/lauterbach/t32mcp/-/issues) to report issues with the MCP server and the skills.
+Use the channels available on [this GitHub repository](https://github.com/BalconyJH/t32mcp)
+for fork-specific feedback. Product support and licensing remain with Lauterbach.
 
 Include reproduction steps, your platform, and the relevant TRACE32 and MCP client versions.
 
 ## Submitting changes
 
-Please submit changes as [GitLab merge requests](https://gitlab.com/lauterbach/t32mcp/-/merge_requests) against this repository. We accept:
+Submit [GitHub pull requests](https://github.com/BalconyJH/t32mcp/pulls) with this
+fork as the base repository. Keep changes focused:
 
 - MCP server fixes: bug fixes and improvements to the server implementation in `t32mcp-rs/`.
 - Skill additions: new or improved PRACTICE scripts in `skills/`, together with corresponding updates to the skill's `SKILL.md`. Every script must be documented there.
 
-To create your own skills, use the bundled skill `skills/lauterbach-trace32-skill-creator`. It documents the script format, the script header, and how skills are written.
+The bundled [skill authoring guide](skills/lauterbach-trace32-skill-creator/SKILL.md)
+documents the script format and headers. Follow [local verification](docs/local-verification.md)
+and keep tests offline by default; hardware-side effects require explicit authorization.
 
 ### Pre-commit hooks
 
-The repository ships a [pre-commit](https://pre-commit.com) configuration. Among other checks, it runs [gitleaks](https://github.com/gitleaks/gitleaks) on the staged changes, so secrets are caught before they are committed. Install it once per clone:
+The [pre-commit](https://pre-commit.com) configuration includes
+[gitleaks](https://github.com/gitleaks/gitleaks) for staged changes and local
+formatting, build and test hooks. Install it once per clone:
 
 ```sh
 uv tool install pre-commit
 pre-commit install
 ```
 
-## A note on new MCP tools
+## Capability changes
 
-We follow a progressive disclosure approach. The server intentionally exposes only a few generic tools (`trace32_run_script`, `trace32_run_command`, `trace32_get_status`, `trace32_manage_instances`).
-New capabilities belong in PRACTICE scripts in the skills, not in new MCP tools.
-We are therefore hesitant to accept merge requests that add new tools.
-If you believe a new tool is genuinely necessary, open an issue to discuss the rationale before submitting a merge request.
+Prefer documented PRACTICE scripts for workflows that fit the script interface.
+This fork also maintains optional native tools and MCP child plugins. Changes
+to exposed interfaces should include relevant contract tests and migration
+notes; advertised tools do not establish chip support or side-effect-free access.
