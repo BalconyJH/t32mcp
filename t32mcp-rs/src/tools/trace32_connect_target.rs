@@ -168,7 +168,7 @@ mod tests {
             "acknowledge_side_effects": true
         })))
         .unwrap();
-        assert!(options.commands().contains(&"SYStem.RESet".to_string()));
+        assert_eq!(options.commands(), vec!["SYStem.RESet", "SYStem.Up"]);
         assert!(parse(Some(&serde_json::json!({"port": 20000, "oops": true}))).is_err());
         assert!(
             parse(Some(&serde_json::json!({
