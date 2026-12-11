@@ -561,9 +561,7 @@ impl PluginSession {
         let remaining = timeout
             .checked_sub(started.elapsed())
             .unwrap_or(Duration::ZERO);
-        if let Err(error) = self.write_message(&message, write_budget(remaining)) {
-            return Err(error);
-        }
+        self.write_message(&message, write_budget(remaining))?;
         loop {
             let remaining = timeout
                 .checked_sub(started.elapsed())
