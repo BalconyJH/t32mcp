@@ -21,10 +21,6 @@ hosting. Its built-in tools include:
 - `trace32_run_script`: Run a PRACTICE script (`*.cmm`) in PowerView and return its output.
 - `trace32_run_command`: Run PRACTICE commands in PowerView and return their output.
 
-Upstream demonstration of the PRACTICE workflow:
-
-[![asciicast](https://asciinema.org/a/RWHb1pGZ6LnEC5wG.svg)](https://asciinema.org/a/RWHb1pGZ6LnEC5wG)
-
 PRACTICE is the scripting language used by TRACE32 PowerView. This fork can
 execute existing scripts and return their output. Bundle scripts into
 [agent skills](https://agentskills.io/) to keep PRACTICE workflows discoverable
